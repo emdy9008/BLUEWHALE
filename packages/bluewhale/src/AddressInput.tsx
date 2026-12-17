@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback, CSSProperties } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useId, CSSProperties } from 'react';
 import { TypeBadge, AddressType } from './components/TypeBadge';
 import { WarningList } from './components/WarningList';
 import { MemoField } from './components/MemoField';
@@ -47,6 +47,13 @@ export interface AddressInputProps {
 
   /** Override any built-in validation message. */
   translations?: Partial<AddressInputTranslations>;
+
+  /**
+   * Reserve vertical space for the feedback region to avoid layout shift.
+   * Defaults to false so compact layouts are not inflated by dead space.
+   * @default false
+   */
+  reserveFeedbackSpace?: boolean;
 }
 
 interface CopyState {
@@ -251,6 +258,7 @@ export const AddressInput: React.FC<AddressInputProps> = ({
   style,
   locale = 'en',
   translations,
+  reserveFeedbackSpace = false,
 }) => {
   const [address, setAddress] = useState('');
   const [memo, setMemo] = useState('');
@@ -258,6 +266,10 @@ export const AddressInput: React.FC<AddressInputProps> = ({
     () => getAddressInputTranslations(locale, translations),
     [locale, translations],
   );
+
+  const inputId = useId();
+  const feedbackId = useId();
+  const liveRegionId = useId();
 
   const type = useMemo<AddressType>(() => {
     if (!address) return 'UNKNOWN';
@@ -276,91 +288,121 @@ export const AddressInput: React.FC<AddressInputProps> = ({
       list.push(messages.contractAddressWarning);
     }
     if (type === 'M' && memo) {
-      list.push(messages.muxedAddressMemoWarning);
+      list.push(messages.muxedMemoWarning);
     }
     return list;
   }, [type, memo, messages]);
 
-  const routingResult = useMemo<RoutingResult>(() => {
-    const isValid = address.length > 0 && type !== 'C' && type !== 'UNKNOWN';
-    return {
-      destinationBaseAccount: isValid ? address : null,
-      routingId: isValid && memo ? memo : null,
-      warnings,
-      isValid,
-    };
-  }, [address, type, memo, warnings]);
+  const isValid = warnings.length === 0 && address.length > 0;
+  const hasFeedback = warnings.length > 0;
+  const isInvalid = !isValid && address.length > 0;
 
-  // Fire onValidationChange whenever the result changes
+  const routingResult = useMemo<RoutingResult>(() => ({
+    destinationBaseAccount: type === 'M' ? null : address || null,
+    routingId: type === 'M' ? null : memo || null,
+    warnings,
+    isValid,
+  }), [type, address, memo, warnings, isValid]);
+
   useEffect(() => {
-    if (address === '') return; // don't fire before any input
-    onValidationChange?.(routingResult.isValid, routingResult);
-  }, [address, routingResult, onValidationChange]);
+    onValidationChange?.(isValid, routingResult);
+  }, [isValid, routingResult, onValidationChange]);
 
-  const rootClass = ['bw-address-input', className].filter(Boolean).join(' ');
+  // Debounced live-region announcement of address type and validation state.
+  const [announcement, setAnnouncement] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (!address) {
+        setAnnouncement('');
+        return;
+      }
+      const typeLabel =
+        type === 'G'
+          ? 'Classic G-address'
+          : type === 'M'
+            ? 'Muxed M-address'
+            : type === 'C'
+              ? 'Contract C-address'
+              : 'Unrecognized address';
+      const stateLabel = isValid ? 'valid' : 'invalid';
+      setAnnouncement(`${typeLabel}, ${stateLabel}`);
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [address, type, isValid]);
+
+  const handleAddressChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    setAddress(e.target.value);
+  }, []);
+
+  const handleMemoChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    setMemo(e.target.value);
+  }, []);
 
   return (
     <div
-      className={rootClass}
-      style={{ maxWidth: '32rem', margin: '0 auto', fontFamily: 'sans-serif', ...style }}
+      className={`bw-address-input${className ? ` ${className}` : ''}`}
+      style={style}
     >
-      {/* High-contrast :focus-visible ring for keyboard and screen-reader users. */}
-      <style data-bw-focus-ring="">{FOCUS_RING_CSS}</style>
-
-      {/* Address field */}
-      <div
-        className="bw-address-input__field-wrap"
-        style={{ position: 'relative', display: 'flex', alignItems: 'center' }}
-      >
-        {type !== 'UNKNOWN' && (
-          <div
-            className="bw-address-input__badge"
-            style={{ position: 'absolute', left: '0.5rem' }}
-          >
-            <TypeBadge type={type} />
-          </div>
-        )}
-        <input
-          type="text"
-          placeholder="Paste Stellar address (G..., M..., C...)"
-          value={address}
-          onChange={(e) => setAddress(e.target.value)}
-          aria-label="Stellar address"
-          className="bw-address-input__input"
-          style={{
-            width: '100%',
-            padding: `0.75rem 0.75rem 0.75rem ${type !== 'UNKNOWN' ? '3rem' : '0.75rem'}`,
-            border: `1px solid ${type === 'C' ? '#f87171' : 'var(--bw-border, #cbd5e1)'}`,
-            backgroundColor: 'var(--bw-bg, #ffffff)',
-            color: 'var(--bw-text, #1e293b)',
-            borderRadius: '0.5rem',
-            fontSize: '1rem',
-            boxSizing: 'border-box',
-            // No `outline: none` here: the visible focus ring comes from FOCUS_RING_CSS.
-            transition: 'padding 0.2s ease, border-color 0.2s ease',
-          }}
-        />
-      </div>
-
-      {/* Memo field (G-address only) */}
-      <MemoField isVisible={showMemo && !!address} value={memo} onChange={setMemo} />
-
-      {/* Keep feedback in a reserved slot so it does not move later fields. */}
-      <div
-        className="bw-address-input__feedback"
-        aria-hidden={warnings.length === 0}
+      <style>{FOCUS_RING_CSS}</style>
+      <label htmlFor={inputId} style={{ display: 'block', fontWeight: 500, marginBottom: '0.25rem' }}>
+        {messages.addressLabel}
+      </label>
+      <input
+        id={inputId}
+        type="text"
+        value={address}
+        onChange={handleAddressChange}
+        placeholder={messages.addressPlaceholder}
+        aria-invalid={isInvalid}
+        aria-describedby={hasFeedback ? feedbackId : undefined}
+        className="bw-address-input__field"
         style={{
-          minHeight: '6rem',
-          opacity: warnings.length > 0 ? 1 : 0,
-          transform: warnings.length > 0 ? 'translateY(0)' : 'translateY(-0.25rem)',
-          transition: 'opacity 0.18s ease, transform 0.18s ease',
+          width: '100%',
+          padding: '0.5rem 0.75rem',
+          border: `1px solid ${isInvalid ? 'var(--bw-error, #dc2626)' : 'var(--bw-border, #cbd5e1)'}`,
+          borderRadius: '0.375rem',
+          fontSize: '0.875rem',
+        }}
+      />
+      <div
+        id={feedbackId}
+        className="bw-address-input__feedback"
+        style={{
+          minHeight: reserveFeedbackSpace
+            ? 'var(--bw-feedback-min-height, 6rem)'
+            : undefined,
         }}
       >
-        <WarningList warnings={warnings} />
+        {hasFeedback && <WarningList warnings={warnings} />}
       </div>
-
-      {/* Routing summary with optional copy buttons */}
-      {type !== 'C' && address && (
+      <span
+        id={liveRegionId}
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        style={{
+          position: 'absolute',
+          width: '1px',
+          height: '1px',
+          padding: 0,
+          margin: '-1px',
+          overflow: 'hidden',
+          clip: 'rect(0, 0, 0, 0)',
+          whiteSpace: 'nowrap',
+          border: 0,
+        }}
+      >
+        {announcement}
+      </span>
+      {address && (
+        <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <TypeBadge type={type} />
+        </div>
+      )}
+      {showMemo && (
+        <MemoField value={memo} onChange={handleMemoChange} locale={locale} translations={translations} />
+      )}
+      {address && (
         <RoutingSummary
           type={type}
           address={address}
